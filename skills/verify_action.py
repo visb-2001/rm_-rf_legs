@@ -26,7 +26,8 @@ _SUCCESS_CRITERIA = {
     "granola": "Were we able to move the spoon of granola crumbles inside the paper to-go box? Answer yes or no, if the spoon is moved.",
 }
 
-_SKILLS_ROOT = Path(__file__).parent
+# Primary skills root — can be overridden via env var for local/external skill dirs
+_SKILLS_ROOT = Path(os.environ.get("SKILLS_ROOT", Path(__file__).parent))
 
 
 class VerifyAction(Skill):
@@ -80,7 +81,7 @@ class VerifyAction(Skill):
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
         except Exception as exc:
-            self.logger.warning("[VerifyAction] head_emotion failed: %s", exc)
+            self.logger.warning(f"[VerifyAction] head_emotion failed: {exc}")
 
     def execute(self, skill_name: str = "", question: str = ""):
         """
@@ -109,7 +110,7 @@ class VerifyAction(Skill):
             image_bytes = base64.b64decode(self.image)
             source = "live camera"
 
-        self.logger.info("[VerifyAction] Sending %s to Gemini: %s", source, question)
+        self.logger.info(f"[VerifyAction] Sending {source} to Gemini: {question}")
         self._send_feedback(f"Checking if {skill_name} succeeded...")
 
         try:
@@ -121,7 +122,7 @@ class VerifyAction(Skill):
                 ],
             )
             verdict = response.text.strip()
-            self.logger.info("[VerifyAction] Gemini verdict: %s", verdict)
+            self.logger.info(f"[VerifyAction] Gemini verdict: {verdict}")
             self._send_feedback(verdict)
 
             success = verdict.lower().startswith("yes")
@@ -129,7 +130,7 @@ class VerifyAction(Skill):
             return verdict, SkillResult.SUCCESS if success else SkillResult.FAILURE
 
         except Exception as exc:
-            self.logger.error("[VerifyAction] Gemini error: %s", exc)
+            self.logger.error(f"[VerifyAction] Gemini error: {exc}")
             return f"Vision check failed: {exc}", SkillResult.FAILURE
 
     def _load_strip(self, skill_name: str):
@@ -141,7 +142,7 @@ class VerifyAction(Skill):
         ]
         for path in candidates:
             if path.exists():
-                self.logger.info("[VerifyAction] Loading strip from %s", path)
+                self.logger.info(f"[VerifyAction] Loading strip from {path}")
                 return path.read_bytes()
         return None
 
