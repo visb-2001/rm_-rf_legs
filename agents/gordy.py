@@ -20,7 +20,7 @@ class GordyAgent(Agent):
             "innate-os/head_emotion",
             "local/chips",
             "local/granola",
-            "local/verify_action",
+            "innate-os/verify_action",
         ]
 
     def get_inputs(self) -> List[str]:
