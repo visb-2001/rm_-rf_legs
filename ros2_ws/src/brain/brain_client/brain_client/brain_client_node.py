@@ -461,9 +461,9 @@ class BrainClientNode(Node):
         )
 
         # Initialize TTS handler with ElevenLabs credentials
-        elevenlabs_api_key = os.environ.get("ELEVENLABS_API_KEY", "sk_80e598322e787eba67006c11cf0a355d31bb0d81465b195f")
+        elevenlabs_api_key = os.environ.get("ELEVENLABS_API_KEY")
         elevenlabs_voice_id = os.environ.get("ELEVENLABS_VOICE_ID", self.get_parameter("elevenlabs_voice_id").get_parameter_value().string_value)
-        elevenlabs_agent_id = os.environ.get("ELEVENLABS_AGENT_ID", "agent_6601knza92hkegxa1et4e0h7fqem")
+        elevenlabs_agent_id = os.environ.get("ELEVENLABS_AGENT_ID")
         if elevenlabs_api_key:
             self.tts_handler = TTSHandler(
                 logger=self.get_logger(),

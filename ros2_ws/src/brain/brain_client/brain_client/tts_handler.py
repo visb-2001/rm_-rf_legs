@@ -21,17 +21,15 @@ class TTSHandler:
     Streams raw PCM audio (pcm_44100) directly to aplay, keeping latency low.
     """
 
-    DEFAULT_API_KEY = "sk_80e598322e787eba67006c11cf0a355d31bb0d81465b195f"
     DEFAULT_VOICE_ID = "HuOu88SdaibAYqNxS41p"
-    DEFAULT_AGENT_ID = "agent_6601knza92hkegxa1et4e0h7fqem"
     DEFAULT_MODEL_ID = "eleven_turbo_v2_5"
 
     def __init__(
         self,
         logger,
-        api_key: str = DEFAULT_API_KEY,
+        api_key: Optional[str] = None,
         voice_id: str = DEFAULT_VOICE_ID,
-        agent_id: str = DEFAULT_AGENT_ID,
+        agent_id: Optional[str] = None,
         tts_status_pub=None,
     ):
         """
