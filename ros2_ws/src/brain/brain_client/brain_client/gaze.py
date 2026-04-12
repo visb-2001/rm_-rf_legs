@@ -175,7 +175,7 @@ class ROSPersonTracker:
         # Gaze controller
         self._gaze = GazeController(
             head_command_fn=self._head.set_position,
-            wheel_rotate_fn=self._mobility.rotate_in_place,
+            wheel_rotate_fn=None,
         )
         self._detector: Optional[FaceDetector] = None
 

@@ -1,90 +1,73 @@
 #!/usr/bin/env python3
 """
-Text-to-Speech handler using Cartesia API.
+Text-to-Speech handler using ElevenLabs API.
 Generates speech audio and plays it through the robot's audio system.
 """
 
-import json
-import os
 import queue
 import threading
 import time
-from typing import Optional, Dict, Any
-
-import rclpy
 import subprocess
+from typing import Optional
 
-from innate_proxy import ProxyClient
-from innate_proxy.adapters.cartesia import ProxyCartesiaClient
+from elevenlabs.client import ElevenLabs
 from brain_client.logging_config import UniversalLogger
 
 
 class TTSHandler:
     """
-    Handles text-to-speech conversion using Cartesia API and audio playback via aplay.
-    
-    Requires a ProxyClient instance for accessing Cartesia services.
-    Voice ID is read from proxy.config["cartesia_voice_id"].
+    Handles text-to-speech conversion using ElevenLabs API and audio playback via aplay.
+
+    Streams raw PCM audio (pcm_44100) directly to aplay, keeping latency low.
     """
-    
-    # Default voice ID (Katie - Friendly Fixer)
-    DEFAULT_VOICE_ID = "9fdaae0b-f885-4813-b589-3c07cf9d5fea"
+
+    DEFAULT_API_KEY = "sk_80e598322e787eba67006c11cf0a355d31bb0d81465b195f"
+    DEFAULT_VOICE_ID = "HuOu88SdaibAYqNxS41p"
+    DEFAULT_AGENT_ID = "agent_6601knza92hkegxa1et4e0h7fqem"
+    DEFAULT_MODEL_ID = "eleven_turbo_v2_5"
 
     def __init__(
         self,
         logger,
-        proxy: ProxyClient,
+        api_key: str = DEFAULT_API_KEY,
+        voice_id: str = DEFAULT_VOICE_ID,
+        agent_id: str = DEFAULT_AGENT_ID,
         tts_status_pub=None,
     ):
         """
         Initialize the TTS handler.
-        
+
         Args:
             logger: ROS logger instance or any logger
-            proxy: ProxyClient instance (required)
+            api_key: ElevenLabs API key
+            voice_id: ElevenLabs voice ID to use
+            agent_id: ElevenLabs agent ID
             tts_status_pub: Optional ROS publisher for /tts/is_playing status
         """
         self.logger = UniversalLogger(enabled=True, wrapped_logger=logger)
-        self._proxy: ProxyClient = proxy
-        # Get voice ID from proxy config, fall back to default
-        self.voice_id: str = proxy.config.get("cartesia_voice_id", self.DEFAULT_VOICE_ID)
-        self._cartesia_client: Optional[ProxyCartesiaClient] = None
+        self.voice_id = voice_id
+        self.agent_id = agent_id
+        self._api_key = api_key
+        self._client: Optional[ElevenLabs] = None
         self.is_playing: bool = False
         self.play_lock = threading.Lock()
         self.tts_status_pub = tts_status_pub
 
-        # Initialize Cartesia client
         self._init_client()
-    
-    def _init_client(self):
-        """Initialize the Cartesia client via proxy."""
-        try:
-            self._cartesia_client = self._proxy.cartesia
-            self.logger.info(f"✅ Cartesia TTS initialized via proxy (voice: {self.voice_id})")
-            # Pre-warm the TCP+TLS connection to the proxy so the first
-            # TTS request doesn't pay the cold-start penalty (~1-2s).
-            threading.Thread(target=self._warmup_connection, daemon=True).start()
-        except Exception as e:
-            self.logger.error(f"❌ Failed to initialize Cartesia client: {e}")
-            self.logger.error("TTS proxy not properly initialized in BrainClientNode")
-            self._cartesia_client = None
 
-    def _warmup_connection(self):
-        """Open a TCP+TLS connection to the proxy so httpx can reuse it."""
+    def _init_client(self):
+        """Initialize the ElevenLabs client."""
         try:
-            t0 = time.perf_counter()
-            client = self._proxy.get_sync_client()
-            # Any request to the proxy host warms the connection pool.
-            client.head(self._proxy.proxy_url)
-            dt = (time.perf_counter() - t0) * 1000
-            self.logger.info(f"⏱️ Proxy connection pre-warmed in {dt:.0f}ms")
+            self._client = ElevenLabs(api_key=self._api_key)
+            self.logger.info(f"✅ ElevenLabs TTS initialized (voice: {self.voice_id})")
         except Exception as e:
-            self.logger.debug(f"Proxy warmup failed (non-fatal): {e}")
-    
+            self.logger.error(f"❌ Failed to initialize ElevenLabs client: {e}")
+            self._client = None
+
     def is_available(self) -> bool:
         """Check if TTS is available and configured."""
-        return self._cartesia_client is not None
-    
+        return self._client is not None and bool(self._api_key)
+
     def _publish_tts_status(self, status: str):
         """Publish TTS playback status to /tts/is_playing topic."""
         if self.tts_status_pub:
@@ -96,56 +79,45 @@ class TTSHandler:
             except Exception as e:
                 self.logger.debug(f"Failed to publish TTS status: {e}")
 
-    def speak_text(self, text: str, voice_config: Optional[Dict[str, Any]] = None) -> bool:
+    def speak_text(self, text: str) -> bool:
         """
         Convert text to speech and play it.
-        
+
         Args:
             text: Text to speak
-            voice_config: Optional voice configuration override
-            
+
         Returns:
             True if speech was successfully generated and played, False otherwise
         """
         if not self.is_available():
             self.logger.debug("🔇 TTS not available, skipping speech")
             return False
-            
+
         if not text or not text.strip():
             self.logger.debug("🔇 Empty text provided, skipping speech")
             return False
 
-        # Check if we're already playing audio
         with self.play_lock:
             if self.is_playing:
                 self.logger.debug("🔊 Audio already playing, skipping new speech request")
                 return False
             self.is_playing = True
-            
-        # Notify that TTS is starting
-        self._publish_tts_status("true")
 
+        self._publish_tts_status("true")
         t_start = time.perf_counter()
         text_len = len(text)
+
         try:
             self.logger.info(f"🗣️ TTS start ({text_len} chars): '{text[:60]}{'...' if text_len > 60 else ''}'")
 
-            voice = voice_config or {
-                "mode": "id",
-                "id": self.voice_id,
-            }
-
-            # Volume is managed system-wide by app.cpp via
-            # amixer sset Master, so aplay just uses the default.
+            # mp3_44100_128 works on all ElevenLabs tiers; mpg123 plays MP3 from stdin.
             player = subprocess.Popen(
-                ["aplay", "-q"],
+                ["mpg123", "-q", "-"],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
             )
 
-            # Queue + writer thread decouples the network download from
-            # blocking pipe writes, exactly like the demo.
             q: queue.Queue[bytes | None] = queue.Queue()
 
             def _writer() -> None:
@@ -172,16 +144,14 @@ class TTSHandler:
                 t_first_chunk = None
 
                 t_api = time.perf_counter()
-                for chunk in self._cartesia_client.tts.bytes_stream(
-                    model_id="sonic-3",
-                    transcript=text,
-                    voice=voice,
-                    output_format={
-                        "container": "wav",
-                        "encoding": "pcm_s16le",
-                        "sample_rate": 44100,
-                    },
-                ):
+                audio_stream = self._client.text_to_speech.stream(
+                    voice_id=self.voice_id,
+                    text=text,
+                    model_id=self.DEFAULT_MODEL_ID,
+                    output_format="mp3_44100_128",
+                )
+
+                for chunk in audio_stream:
                     if not chunk:
                         continue
                     chunk_count += 1
@@ -195,7 +165,6 @@ class TTSHandler:
 
                 t_stream_done = time.perf_counter()
 
-                # Signal writer to close stdin and wait for aplay to finish
                 q.put(None)
                 writer.join()
                 player.wait()
@@ -215,6 +184,7 @@ class TTSHandler:
                     stderr = player.stderr.read().decode(errors="replace").strip() if player.stderr else ""
                     self.logger.error(f"❌ aplay failed (rc={player.returncode}): {stderr}")
                     success = False
+
             except Exception as e:
                 self.logger.error(f"❌ Streaming TTS failed: {e}")
                 q.put(None)
@@ -235,77 +205,41 @@ class TTSHandler:
 
         return success
 
-    def speak_text_async(self, text: str, voice_config: Optional[Dict[str, Any]] = None) -> None:
+    def speak_text_async(self, text: str) -> None:
         """
         Convert text to speech and play it asynchronously in a separate thread.
         Retries once with 1 second gap on failure.
-        
+
         Args:
             text: Text to speak
-            voice_config: Optional voice configuration override
         """
         if not self.is_available():
             self.logger.debug("🔇 TTS not available, skipping async speech")
             return
 
         def speak_thread():
-            if not self.speak_text(text, voice_config):
+            if not self.speak_text(text):
                 self.logger.info("🔄 Retrying TTS after 1 second...")
                 time.sleep(1)
-                self.speak_text(text, voice_config)
-            
-        speech_thread = threading.Thread(target=speak_thread, daemon=True)
-        speech_thread.start()
+                self.speak_text(text)
 
-    def get_available_voices(self) -> list:
-        """
-        Get list of available voices from Cartesia.
-        
-        Note: This method is not yet implemented in the proxy client.
-        Returns empty list for now.
-        
-        Returns:
-            List of available voice objects
-        """
-        if not self.is_available():
-            return []
-            
-        # TODO: Implement voice listing in proxy client if needed
-        self.logger.warn("⚠️ Voice listing not yet implemented in proxy client")
-        return []
+        threading.Thread(target=speak_thread, daemon=True).start()
 
     def set_voice(self, voice_id: str) -> bool:
         """
         Set the voice ID for speech synthesis.
-        
+
         Args:
-            voice_id: New voice ID to use
-            
+            voice_id: New ElevenLabs voice ID to use
+
         Returns:
-            True if voice was set successfully, False otherwise
+            True if voice was set successfully
         """
-        if not self.is_available():
-            return False
-            
-        try:
-            # Verify the voice exists
-            voices = self.get_available_voices()
-            voice_ids = [voice.id for voice in voices]
-            
-            if voice_id in voice_ids:
-                self.voice_id = voice_id
-                self.logger.info(f"✅ Voice updated to: {voice_id}")
-                return True
-            else:
-                self.logger.error(f"❌ Voice ID not found: {voice_id}")
-                return False
-        except Exception as e:
-            self.logger.error(f"❌ Failed to set voice: {e}")
-            return False
+        self.voice_id = voice_id
+        self.logger.info(f"✅ Voice updated to: {voice_id}")
+        return True
 
     def close(self):
         """Clean up resources."""
-        if self._cartesia_client:
-            self.logger.info("🔇 TTS handler closed")
-            # Cartesia client doesn't need explicit cleanup in sync mode
-            self._cartesia_client = None
+        self._client = None
+        self.logger.info("🔇 TTS handler closed")

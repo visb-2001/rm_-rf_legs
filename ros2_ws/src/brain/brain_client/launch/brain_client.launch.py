@@ -98,12 +98,11 @@ def generate_launch_description():
         description="Topic for current navigation mode (mapfree, mapping, navigation)",
     )
 
-    # --- Proxy service configuration ---
-    # These are service configs (not credentials) - credentials come from env vars
-    cartesia_voice_id_arg = DeclareLaunchArgument(
-        "cartesia_voice_id",
-        default_value=get_env("CARTESIA_VOICE_ID", "9fdaae0b-f885-4813-b589-3c07cf9d5fea"),
-        description="Cartesia Alfred voice id",
+    # --- TTS configuration ---
+    elevenlabs_voice_id_arg = DeclareLaunchArgument(
+        "elevenlabs_voice_id",
+        default_value=get_env("ELEVENLABS_VOICE_ID", "HuOu88SdaibAYqNxS41p"),
+        description="ElevenLabs voice ID (ELEVENLABS_API_KEY must be set in env)",
     )
     openai_realtime_model_arg = DeclareLaunchArgument(
         "openai_realtime_model",
@@ -148,7 +147,7 @@ def generate_launch_description():
                 "height_cam": LaunchConfiguration("height_cam"),
                 "current_nav_mode_topic": LaunchConfiguration("current_nav_mode_topic"),
                 # Proxy service config
-                "cartesia_voice_id": LaunchConfiguration("cartesia_voice_id"),
+                "elevenlabs_voice_id": LaunchConfiguration("elevenlabs_voice_id"),
                 "openai_realtime_model": LaunchConfiguration("openai_realtime_model"),
                 "openai_realtime_url": LaunchConfiguration("openai_realtime_url"),
                 "openai_transcribe_model": LaunchConfiguration(
@@ -181,8 +180,8 @@ def generate_launch_description():
             x_cam_arg,
             height_cam_arg,
             current_nav_mode_topic_arg,
-            # Proxy service config args
-            cartesia_voice_id_arg,
+            # TTS config args
+            elevenlabs_voice_id_arg,
             openai_realtime_model_arg,
             openai_realtime_url_arg,
             openai_transcribe_model_arg,

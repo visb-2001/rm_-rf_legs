@@ -31,6 +31,7 @@ class RobotStateType(Enum):
     LAST_ODOM = "last_odom"
     LAST_MAP = "last_map"
     LAST_HEAD_POSITION = "last_head_position"
+    LAST_MAP_POSE = "last_map_pose"  # Robot pose in map frame via TF (map→base_link)
 
 
 class InterfaceType(Enum):

@@ -18,6 +18,8 @@ from pathlib import Path
 
 import numpy as np  # For map data
 import rclpy
+from tf2_ros import Buffer, TransformListener
+from tf2_ros import LookupException, ConnectivityException, ExtrapolationException
 
 # Import the action definition – ensure that it is built and available.
 from brain_messages.action import ExecuteBehavior, ExecuteSkill
@@ -59,6 +61,10 @@ class SkillsActionServer(Node):
         self.last_odom = None  # Stores Odometry message
         self.last_map = None  # Stores OccupancyGrid message
         self.last_head_position = None  # Stores head position dict (parsed JSON)
+
+        # TF2 buffer/listener for map-frame pose lookups (map→base_link)
+        self._tf_buffer = Buffer()
+        self._tf_listener = TransformListener(self._tf_buffer, self)
 
         # Track currently executing skill for continuous state updates
         self._current_skill = None
@@ -850,6 +856,35 @@ class SkillsActionServer(Node):
                 }
             else:
                 self.get_logger().warn("Skill requires LAST_MAP but none available.")
+
+        if RobotStateType.LAST_MAP_POSE in required_states:
+            try:
+                transform = self._tf_buffer.lookup_transform(
+                    target_frame="map",
+                    source_frame="base_link",
+                    time=rclpy.time.Time(),
+                    timeout=rclpy.time.Duration(seconds=0.5),
+                )
+                t = transform.transform.translation
+                r = transform.transform.rotation
+                siny_cosp = 2.0 * (r.w * r.z + r.x * r.y)
+                cosy_cosp = 1.0 - 2.0 * (r.y * r.y + r.z * r.z)
+                yaw = math.atan2(siny_cosp, cosy_cosp)
+                robot_state_to_inject[RobotStateType.LAST_MAP_POSE.value] = {
+                    "header": {
+                        "stamp": {
+                            "sec": transform.header.stamp.sec,
+                            "nanosec": transform.header.stamp.nanosec,
+                        },
+                        "frame_id": transform.header.frame_id,
+                    },
+                    "child_frame_id": transform.child_frame_id,
+                    "translation": {"x": t.x, "y": t.y, "z": t.z},
+                    "rotation": {"x": r.x, "y": r.y, "z": r.z, "w": r.w},
+                    "theta_degrees": math.degrees(yaw),
+                }
+            except (LookupException, ConnectivityException, ExtrapolationException) as e:
+                self.get_logger().warn(f"Skill requires LAST_MAP_POSE but TF lookup failed: {e}")
 
         if RobotStateType.LAST_HEAD_POSITION in required_states:
             if self.last_head_position is not None:

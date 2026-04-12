@@ -43,7 +43,7 @@ def create_act_config(action_dim=10, chunk_size=30):
     return ACTConfig(
         n_obs_steps=1,
         chunk_size=chunk_size,
-        n_action_steps=min(40, chunk_size),
+        n_action_steps=min(30, chunk_size),
         speed=1.5,
         input_shapes=input_shapes,
         output_shapes=output_shapes,
@@ -275,7 +275,7 @@ class ManipulationServer(Node):
             checkpoint_file = behavior_config['execution'].get('checkpoint')
             checkpoint_path = os.path.join(skill_dir, checkpoint_file)
             action_dim = behavior_config['execution'].get('action_dim', 10)
-            duration = behavior_config['execution'].get('duration', 120.0)
+            duration = behavior_config['execution'].get('duration', 30.0)
             progress_threshold = behavior_config['execution'].get('progress_threshold', 2.0)
             start_pose = behavior_config['execution'].get('start_pose')
             end_pose = behavior_config['execution'].get('end_pose')
@@ -300,7 +300,7 @@ class ManipulationServer(Node):
             if not self._check_sensor_availability():
                 self.get_logger().error("Required sensors not available. Cannot execute learned behavior.")
                 return "FAILURE", "Required sensors not available (cameras or joint state)"
-            
+
             # Set head to AI position for optimal camera angle
             self.get_logger().info("Setting head to AI position for optimal camera angle")
             self._set_head_ai_position()
@@ -312,12 +312,22 @@ class ManipulationServer(Node):
                     self.get_logger().error("Failed to move to start pose")
                     return "FAILURE", "Failed to move arm to start pose"
             
+            # Flush any stale actions left in the queue from warm-up inference
+            self.current_policy.reset()
+
             # Execute policy inference
             start_time = time.time()
             inference_hz = 25.0
             period = 1.0 / inference_hz
             early_termination = False
-            
+
+            # Rollout frame capture — up to 5 frames evenly spread across duration
+            # Each entry is (main_image, arm_cam_image)
+            _max_frames = 5
+            _capture_interval = duration / (_max_frames - 1)
+            _frame_buffer = []
+            _last_capture_time = -_capture_interval  # capture first frame immediately
+
             # Timing metrics for jitter analysis
             loop_times = []
             inference_times = []
@@ -338,6 +348,14 @@ class ManipulationServer(Node):
                 elapsed_time = loop_start - start_time
                 iteration_count += 1
                 
+                # Capture frame for rollout strip (main + arm cam)
+                if (len(_frame_buffer) < _max_frames
+                        and self.latest_image1 is not None
+                        and elapsed_time - _last_capture_time >= _capture_interval):
+                    arm_frame = self.latest_image2.copy() if self.latest_image2 is not None else None
+                    _frame_buffer.append((self.latest_image1.copy(), arm_frame))
+                    _last_capture_time = elapsed_time
+
                 # Track loop-to-loop timing (jitter measurement)
                 # Measure from start of previous iteration to start of current iteration
                 # This captures the full loop period including inference and sleep time
@@ -359,13 +377,13 @@ class ManipulationServer(Node):
                     self.get_logger().info(f"Behavior timeout reached after {elapsed_time:.2f} seconds")
                     break
                 
-                # Run inference and get progress value
+                # Run inference and get progress/termination values
                 inference_start = time.time()
                 detailed_timing = {}
-                progress = self._run_inference_once(detailed_timing=detailed_timing)
+                progress, terminated = self._run_inference_once(detailed_timing=detailed_timing)
                 inference_end = time.time()
                 inference_times.append(inference_end - inference_start)
-                
+
                 # Store detailed timing breakdowns
                 if detailed_timing:
                     preprocess_times.append(detailed_timing.get('preprocess', 0))
@@ -373,7 +391,7 @@ class ManipulationServer(Node):
                     model_inference_times.append(detailed_timing.get('model_inference', 0))
                     cpu_transfer_times.append(detailed_timing.get('cpu_transfer', 0))
                     publish_times.append(detailed_timing.get('publish', 0))
-                
+
                 # Check if inference failed due to missing sensor data
                 if progress is None:
                     # Check if it's due to missing sensors
@@ -384,6 +402,11 @@ class ManipulationServer(Node):
                     # If sensors are available but inference still failed, continue
                     # but still check timeout and send feedback
                 else:
+                    # Check for end-of-episode termination signal
+                    if terminated:
+                        early_termination = True
+                        self.get_logger().info(f"Termination signal predicted — episode complete (progress={progress:.4f})")
+                        break
                     # Check for early termination based on progress metric
                     if progress > progress_threshold:
                         early_termination = True
@@ -479,13 +502,38 @@ class ManipulationServer(Node):
                         f"total_inference: avg={overall_avg_inference:.1f}ms"
                     )
             
-            # Stop robot and move to end pose
+            # Save rollout strip to skill directory
+            if _frame_buffer:
+                try:
+                    rollout_dir = os.path.join(skill_dir, "policy_rollout")
+                    os.makedirs(rollout_dir, exist_ok=True)
+                    target_h = 224
+                    columns = []
+                    for main_f, arm_f in _frame_buffer:
+                        # Resize main image to target height
+                        h, w = main_f.shape[:2]
+                        target_w = int(w * target_h / h)
+                        main_resized = cv2.resize(main_f, (target_w, target_h))
+                        # Resize arm cam to same width
+                        if arm_f is not None:
+                            ah, aw = arm_f.shape[:2]
+                            arm_resized = cv2.resize(arm_f, (target_w, int(ah * target_w / aw)))
+                        else:
+                            arm_resized = np.zeros((target_h, target_w, 3), dtype=np.uint8)
+                        columns.append(np.concatenate([main_resized, arm_resized], axis=0))
+                    strip = np.concatenate(columns, axis=1)
+                    out_path = os.path.join(rollout_dir, "strip.jpg")
+                    cv2.imwrite(out_path, strip)
+                    self.get_logger().info(f"Saved {len(_frame_buffer)}-frame rollout strip → {out_path}")
+                except Exception as e:
+                    self.get_logger().warn(f"Failed to save rollout strip: {e}")
+
+            # Stop robot and return arm to home pose (best-effort)
             self._stop_robot()
-            if end_pose:
-                self.get_logger().info(f"Moving to end pose: {end_pose} (time: {end_pose_time}s)")
-                if not self.call_arm_goto_service(end_pose, end_pose_time):
-                    self.get_logger().error("Failed to move to end pose")
-                    return "FAILURE", "Failed to move arm to end pose"
+            home_pose = [1.582, -1.531, 1.459, 0.640, 0.049, 0.035]
+            self.get_logger().info(f"Returning arm to home pose: {home_pose}")
+            if not self.call_arm_goto_service(home_pose, 3):
+                self.get_logger().warn("Failed to return arm to home pose — continuing anyway")
             
             if early_termination:
                 self.get_logger().info(f"Learned behavior {behavior_name} completed early due to progress threshold")
@@ -745,19 +793,12 @@ class ManipulationServer(Node):
             # Reset policy to clear any cached states
             self.current_policy.reset()
             
-            # Apply torch.compile() for optimized inference (matching training setup)
-            try:
-                self.get_logger().info("Compiling model with torch.compile() for optimized inference...")
-                self.current_policy = torch.compile(self.current_policy, mode='default')
-                self.get_logger().info("Model compilation setup completed")
-                self.get_logger().info("Note: First inference will trigger actual compilation")
-                # Verify compilation was applied
-                if hasattr(self.current_policy, '_orig_mod'):
-                    self.get_logger().info("✓ Compilation verified: model has _orig_mod attribute")
-                else:
-                    self.get_logger().warn("⚠ Compilation may not have been applied (no _orig_mod attribute)")
-            except Exception as e:
-                self.get_logger().warn(f"Model compilation failed: {e}, falling back to uncompiled model")
+            # torch.compile() disabled — compilation takes 30-90s on Jetson with minimal
+            # inference speedup at 25Hz. Re-enable if inference latency becomes a bottleneck.
+            # try:
+            #     self.current_policy = torch.compile(self.current_policy, mode='default')
+            # except Exception as e:
+            #     self.get_logger().warn(f"Model compilation failed: {e}")
             
             # Store the current action dimension
             self.current_action_dim = action_dim
@@ -777,8 +818,8 @@ class ManipulationServer(Node):
                 "observation.image_camera_2": torch.zeros(1, 3, 224, 224, device=self.device),
                 "observation.state": torch.zeros(1, 6, device=self.device)
             }
-            # Run multiple warmup iterations to ensure compilation completes
-            num_warmup = 5
+            # Run a couple of warmup iterations to prime the GPU
+            num_warmup = 2
             for i in range(num_warmup):
                 with torch.no_grad():
                     _ = self.current_policy.select_action(dummy_batch)
@@ -851,7 +892,7 @@ class ManipulationServer(Node):
             detailed_timing: Optional dict to store detailed timing breakdowns
         """
         if not self.current_policy or self.latest_image1 is None or self.latest_image2 is None or self.latest_joint_state is None:
-            return None
+            return None, False
 
         try:
             # Image preprocessing timing
@@ -903,13 +944,15 @@ class ManipulationServer(Node):
             # Check action dimensions match expected
             if action_np.shape[0] < self.current_action_dim:
                 self.get_logger().error(f"Action has wrong dimensions. Expected {self.current_action_dim}, got {action_np.shape[0]}")
-                return None
+                return None, False
 
             progress = None
-            
-            # Extract progress value for 10-dimensional actions
+            terminated = False
+
+            # Extract progress and termination values for 10-dimensional actions
             if self.current_action_dim >= 10:
-                progress = float(action_np[8])  # 9th element (index 8) - progress
+                progress = float(action_np[8])      # index 8 - progress (0→1)
+                terminated = float(action_np[9]) > 2.0  # index 9 - end-of-episode flag
 
             # Publish commands timing
             publish_start = time.time()
@@ -933,12 +976,12 @@ class ManipulationServer(Node):
                 detailed_timing['publish'] = publish_time
                 detailed_timing['total'] = preprocess_time + tensor_creation_time + inference_time + cpu_transfer_time + publish_time
             
-            # Return progress value for early termination check
-            return progress
+            # Return progress and termination values for early termination check
+            return progress, terminated
 
         except Exception as e:
             self.get_logger().error(f"Error during inference: {e}")
-            return None
+            return None, False
 
     def _stop_robot(self):
         """Stop the robot by sending zero commands."""

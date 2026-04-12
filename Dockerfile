@@ -46,7 +46,7 @@ RUN pip install --upgrade \
     'numpy<2' \
     'opencv-python<4.10' \
     h5py \
-    cartesia \
+    elevenlabs \
     torch \
     torchvision \
     einops \

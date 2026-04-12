@@ -40,19 +40,12 @@ def generate_launch_description():
         default_value="gpt-4o-mini-transcribe",
         description="OpenAI transcription model",
     )
-    cartesia_voice_id_arg = DeclareLaunchArgument(
-        "cartesia_voice_id",
-        default_value="9fdaae0b-f885-4813-b589-3c07cf9d5fea",
-        description="Cartesia Alfred voice id",
-    )
-
     return LaunchDescription(
         env_vars
         + [
             openai_realtime_model_arg,
             openai_realtime_url_arg,
             openai_transcribe_model_arg,
-            cartesia_voice_id_arg,
             Node(
                 package="brain_client",
                 executable="input_manager_node.py",
@@ -63,7 +56,6 @@ def generate_launch_description():
                         "openai_realtime_model": LaunchConfiguration("openai_realtime_model"),
                         "openai_realtime_url": LaunchConfiguration("openai_realtime_url"),
                         "openai_transcribe_model": LaunchConfiguration("openai_transcribe_model"),
-                        "cartesia_voice_id": LaunchConfiguration("cartesia_voice_id"),
                     }
                 ],
             ),

@@ -162,7 +162,7 @@ class BrainClientNode(Node):
         # Credentials (INNATE_PROXY_URL, INNATE_SERVICE_KEY) come from env vars
         # These are service configs that can be overridden at launch
         self.declare_parameter(
-            "cartesia_voice_id", "9fdaae0b-f885-4813-b589-3c07cf9d5fea"
+            "elevenlabs_voice_id", "HuOu88SdaibAYqNxS41p"
         )
         self.declare_parameter("openai_realtime_model", "gpt-4o-realtime-preview")
         self.declare_parameter(
@@ -172,9 +172,6 @@ class BrainClientNode(Node):
 
         # Build proxy config from params
         proxy_config = {
-            "cartesia_voice_id": self.get_parameter("cartesia_voice_id")
-            .get_parameter_value()
-            .string_value,
             "openai_realtime_model": self.get_parameter("openai_realtime_model")
             .get_parameter_value()
             .string_value,
@@ -463,11 +460,16 @@ class BrainClientNode(Node):
             ReloadSkillsAgents, "/brain/reload_skills_agents", self.handle_reload_skills_agents
         )
 
-        # Initialize TTS handler with proxy (voice_id comes from proxy.config)
-        if self.proxy is not None:
+        # Initialize TTS handler with ElevenLabs credentials
+        elevenlabs_api_key = os.environ.get("ELEVENLABS_API_KEY", "sk_80e598322e787eba67006c11cf0a355d31bb0d81465b195f")
+        elevenlabs_voice_id = os.environ.get("ELEVENLABS_VOICE_ID", self.get_parameter("elevenlabs_voice_id").get_parameter_value().string_value)
+        elevenlabs_agent_id = os.environ.get("ELEVENLABS_AGENT_ID", "agent_6601knza92hkegxa1et4e0h7fqem")
+        if elevenlabs_api_key:
             self.tts_handler = TTSHandler(
                 logger=self.get_logger(),
-                proxy=self.proxy,
+                api_key=elevenlabs_api_key,
+                voice_id=elevenlabs_voice_id,
+                agent_id=elevenlabs_agent_id,
                 tts_status_pub=self.tts_status_pub,
             )
             if self.tts_handler.is_available():
@@ -476,11 +478,11 @@ class BrainClientNode(Node):
                 )
             else:
                 self.get_logger().warning(
-                    "⚠️ TTS handler created but Cartesia client unavailable"
+                    "⚠️ TTS handler created but ElevenLabs client unavailable"
                 )
         else:
             self.tts_handler = None
-            self.get_logger().info("🔇 Text-to-speech disabled (proxy not available)")
+            self.get_logger().info("🔇 Text-to-speech disabled (ELEVENLABS_API_KEY not set)")
 
         self.exit_event = threading.Event()
         self.ready_for_image = False
