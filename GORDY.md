@@ -5,7 +5,7 @@
 
 > *"This robot doesn't just cook — it judges you while doing it."*
 
-[![Demo Video](https://img.shields.io/badge/Demo-Watch%20on%20YouTube-red?style=for-the-badge&logo=youtube)](https://www.youtube.com/watch?v=REPLACE_WITH_VIDEO_ID)
+[![Demo Video](https://img.shields.io/badge/Demo-Watch%20on%20YouTube-red?style=for-the-badge&logo=youtube)](https://youtu.be/yc8SZlwvaqo)
 ![Platform](https://img.shields.io/badge/Platform-Innate%20OS-blueviolet?style=for-the-badge)
 ![AI](https://img.shields.io/badge/AI-Gemini%20%2B%20ElevenLabs-blue?style=for-the-badge&logo=google)
 
